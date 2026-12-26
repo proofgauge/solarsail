@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
+import numpy as np
+
 from .physics import (
     LaserSailResult,
     SailTrajectory,
@@ -100,6 +102,11 @@ def simulate(
 ) -> tuple[Preset, MissionResult]:
     p = get_preset(key)
     over: dict = {}
+    if p.mode == "station":
+        if loading_g_m2 is not None and (not math.isfinite(loading_g_m2) or loading_g_m2 <= 0):
+            raise ValueError("station loading must be positive and finite")
+        if reflectivity is not None and not 0 <= reflectivity <= 1:
+            raise ValueError("station reflectivity must be in 0..1")
     if loading_g_m2 is not None and p.mode != "laser":
         over["loading_g_m2"] = float(loading_g_m2)
     if cone_deg is not None and p.mode == "sail":
@@ -137,8 +144,17 @@ def simulate(
         }
         return p, MissionResult("laser", laser=laser, metrics=metrics)
 
+    if p.duration_days is not None and (not math.isfinite(p.duration_days) or p.duration_days <= 0):
+        raise ValueError("duration must be a positive number of days")
     beta = lightness_number(p.loading_g_m2, p.reflectivity)
     station = p.mode == "station"
+    if station:
+        if not 0 <= beta < 1:
+            raise ValueError("solar co-rotation requires 0 <= beta < 1")
+        # Match Earth's orbital angular speed under reduced solar gravity.
+        radius = (1 - beta) ** (1 / 3)
+        p = replace(p, r0_au=radius, title="Sun-facing co-rotating sail",
+                    tagline=f"Earth angular speed · {radius:.6f} AU · two-body model")
     max_days = p.max_days
     target = p.target_au
     if p.duration_days is not None and p.duration_days > 0:
@@ -157,28 +173,21 @@ def simulate(
         "characteristic_acceleration_mm_s2": characteristic_acceleration(p.loading_g_m2, p.reflectivity) * 1000.0,
         "flight_time_days": t_days,
         "flight_time_years": t_days / 365.25,
-        "peak_speed_km_s": float(traj.speed_km_s.max()),
+        "peak_speed_km_s": tm["peak_speed_km_s"],
         "start_radius_au": p.r0_au,
         "final_radius_au": tm["r_end_au"],
-        "min_radius_au": float(traj.radius_au.min()),
-        "max_radius_au": float(traj.radius_au.max()),
+        "min_radius_au": tm["min_radius_au"],
+        "max_radius_au": tm["max_radius_au"],
         "semi_major_axis_start_au": tm["a_start_au"],
-        "semi_major_axis_end_au": tm["a_end_au"],
+        "semi_major_axis_end_au": tm["a_end_au"] if math.isfinite(tm["a_end_au"]) else None,
         "eccentricity_end": tm["e_end"],
         "target_radius_au": p.target_au,
         "reached_target": tm["reached_target"] if p.duration_days is None else None,
         "equivalent_delta_v_km_s": traj.srp_impulse_km_s,
-        "revolutions": float(abs(_winding(traj)) / (2 * math.pi)),
+        "revolutions": tm["revolutions"],
         "propellant_kg": 0.0,
     }
     return p, MissionResult("sail", sail=traj, metrics=metrics)
-
-
-def _winding(traj: SailTrajectory) -> float:
-    import numpy as np
-
-    ang = np.unwrap(np.arctan2(traj.pos[:, 1], traj.pos[:, 0]))
-    return float(ang[-1] - ang[0])
 
 
 def telemetry(p: Preset, res: MissionResult) -> dict:
@@ -192,12 +201,12 @@ def analysis_json(p: Preset, res: MissionResult) -> dict:
     out = telemetry(p, res)
     if res.sail is not None:
         tr = res.sail
-        step = max(1, len(tr.t_days) // 200)
+        indices = np.linspace(0, len(tr.t_days) - 1, min(len(tr.t_days), 200), dtype=int)
         out["trajectory"] = [
-            {"t_days": round(float(tr.t_days[i]), 3), "x_au": round(float(tr.pos[i, 0]), 6),
+            {"t_days": round(float(tr.t_days[i]), 6), "x_au": round(float(tr.pos[i, 0]), 6),
              "y_au": round(float(tr.pos[i, 1]), 6), "radius_au": round(float(tr.radius_au[i]), 6),
              "speed_km_s": round(float(tr.speed_km_s[i]), 4)}
-            for i in range(0, len(tr.t_days), step)
+            for i in indices
         ]
     if res.laser is not None:
         ls = res.laser

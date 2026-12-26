@@ -73,6 +73,40 @@ pytest
 ruff check .
 ```
 
+## Reproduce a sunlight-driven transfer
+
+```bash
+python -m solarsail simulate --preset earth-to-mars-spiral --trajectory -o build/mars.json
+python -m solarsail simulate --preset earth-to-mars-spiral --duration 20.01
+python -m pytest -q tests/test_solar_orbit.py
+```
+
+With preset parameters, the first outward crossing of 1.524 AU occurs near day 789.177344. The solver refines the crossing inside the RK4 step and integrates the magnitude of solar acceleration over the same interval. A requested duration replaces the stopping radius, including a fractional last step. The second run ends at day 20.01. The trajectory preview retains the initial and final points and includes at most 200 samples. Extrema and revolution count come from the integration grid.
+
+As an independent check, a Sun-facing circular station orbit of radius r in AU has effective gravity μ(1−β). Set β = 1−r³ to match Earth's orbital angular speed in this two-body model. The station's reported eccentricity and semi-major axis use that effective gravity. Pitched transfers report osculating elements under solar gravity alone. An unbound final orbit has JSON `semi_major_axis_end_au: null`.
+
+The model detects crossings bracketed by successive steps. It omits planetary gravity and orbital insertion. Crossing the orbital radius does not establish rendezvous.
+
+## Check a Sun-facing station
+
+```bash
+solarsail simulate --preset sun-l1-pole-sitter --loading 8 --trajectory -o station.json
+python -m pytest -W error tests/test_station.py
+```
+
+Changing the loading or reflectivity changes the lightness number β.
+To keep the sail aligned with a circular Earth orbit, the preset solves
+`r³ = 1 − β` in AU. The example gives 0.935297 AU at 8 g/m². The default
+16.5 g/m² gives 0.969707 AU. A Sun-facing circular equilibrium requires
+β below one. The planet markers use the same Keplerian clock as the sail.
+
+The station uses the exact circular solution. Only the requested preview
+samples are stored. The lower-level `integrate_sail(..., station_keep=True)`
+respects an explicit radius, so its angular rate can differ from Earth's.
+This ideal two-body demonstration omits Earth gravity, lunar perturbations
+and station-control costs. The L1 cross is an approximate visual reference.
+Pitched solar transfers continue to use RK4.
+
 ## License
 
 MIT © 2026 proofgauge
