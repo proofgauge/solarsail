@@ -102,6 +102,11 @@ def simulate(
 ) -> tuple[Preset, MissionResult]:
     p = get_preset(key)
     over: dict = {}
+    if p.mode == "station":
+        if loading_g_m2 is not None and (not math.isfinite(loading_g_m2) or loading_g_m2 <= 0):
+            raise ValueError("station loading must be positive and finite")
+        if reflectivity is not None and not 0 <= reflectivity <= 1:
+            raise ValueError("station reflectivity must be in 0..1")
     if loading_g_m2 is not None and p.mode != "laser":
         over["loading_g_m2"] = float(loading_g_m2)
     if cone_deg is not None and p.mode == "sail":
@@ -143,6 +148,13 @@ def simulate(
         raise ValueError("duration must be a positive number of days")
     beta = lightness_number(p.loading_g_m2, p.reflectivity)
     station = p.mode == "station"
+    if station:
+        if not 0 <= beta < 1:
+            raise ValueError("solar co-rotation requires 0 <= beta < 1")
+        # Match Earth's orbital angular speed under reduced solar gravity.
+        radius = (1 - beta) ** (1 / 3)
+        p = replace(p, r0_au=radius, title="Sun-facing co-rotating sail",
+                    tagline=f"Earth angular speed · {radius:.6f} AU · two-body model")
     max_days = p.max_days
     target = p.target_au
     if p.duration_days is not None and p.duration_days > 0:

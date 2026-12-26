@@ -18,6 +18,7 @@ LY = 9.4607304725808e15  # m
 ALPHA_CEN_LY = 4.37
 OPTIMAL_CONE_DEG = math.degrees(math.atan(1.0 / math.sqrt(2.0)))  # 35.264...
 G_SUN_1AU = MU_SUN / AU**2  # m/s^2
+EARTH_RATE = math.sqrt(MU_SUN / AU**3) * DAY  # rad/day on a circular 1 AU orbit
 
 PLANETS = {  # name: (semi-major axis AU, display colour)
     "Mercury": (0.387, (180, 170, 160)),
@@ -33,9 +34,9 @@ def characteristic_acceleration(loading_g_m2: float, reflectivity: float = 0.9) 
 
     a_c = (1 + eta) * S0 / (c * sigma), sigma = sail loading (areal density).
     """
-    if loading_g_m2 <= 0:
-        raise ValueError("sail loading must be positive")
     sigma = loading_g_m2 / 1000.0
+    if not math.isfinite(sigma) or sigma <= 0:
+        raise ValueError("sail loading must be finite and positive in SI units")
     return (1.0 + reflectivity) * SOLAR_FLUX_1AU / (C_LIGHT * sigma)
 
 
@@ -106,6 +107,36 @@ class SailTrajectory:
     metrics: dict = field(default_factory=dict)
 
 
+def _circular_station(
+    beta: float, radius: float, angle: float, days: float, steps_per_day: float, samples: int,
+) -> SailTrajectory:
+    """Exact two-body solution for an always radial, constant-lightness sail."""
+    mu = EARTH_RATE**2
+    rate = math.sqrt(mu * (1 - beta) / radius**3)
+    # Limit memory by the requested preview length, independent of orbit count.
+    intervals = days * steps_per_day
+    count = samples if intervals >= samples else max(2, math.ceil(intervals) + 1)
+    times = np.linspace(0, days, count)
+    phase = angle + rate * times
+    radial = np.column_stack([np.cos(phase), np.sin(phase)])
+    tangent = np.column_stack([-radial[:, 1], radial[:, 0]])
+    scale = AU / 1000 / DAY
+    speed = radius * rate
+    impulse = beta * mu / radius**2 * days * scale
+    return SailTrajectory(
+        t_days=times, pos=radius * radial, vel=speed * tangent,
+        radius_au=np.full(count, radius), speed_km_s=np.full(count, speed * scale),
+        cone_deg=np.zeros(count), normals=radial, srp_impulse_km_s=impulse, beta=beta,
+        metrics={
+            "a_start_au": radius, "a_end_au": radius, "e_end": 0.0,
+            "r_end_au": radius, "t_end_days": days,
+            "min_radius_au": radius, "max_radius_au": radius,
+            "peak_speed_km_s": speed * scale, "revolutions": rate * days / (2 * math.pi),
+            "reached_target": True,
+        },
+    )
+
+
 def integrate_sail(
     beta: float,
     cone_deg: float,
@@ -122,7 +153,8 @@ def integrate_sail(
 
     Starts on a circular orbit at r0_au. Stops when the radius crosses target_au
     (direction inferred from start vs target) or max_days elapse. In station_keep
-    mode the sail holds a Sun-facing attitude at a sub-L1 artificial equilibrium.
+    mode the Sun-facing circular orbit has an exact solution for the supplied
+    radius. It co-rotates with Earth only when r0_au**3 = 1 - beta.
     """
     mu_au = MU_SUN / AU**3 * DAY**2
     if not np.isfinite([beta, cone_deg, r0_au, max_days, steps_per_day, start_angle_deg]).all():
@@ -134,7 +166,16 @@ def integrate_sail(
     if station_keep and (beta >= 1 or cone_deg != 0):
         raise ValueError("a circular station orbit requires beta < 1 and a Sun-facing sail")
     th0 = math.radians(start_angle_deg)
-    v_circ = math.sqrt(mu_au * (1.0 - (beta if station_keep else 0.0)) / r0_au)
+    if station_keep:
+        try:
+            with np.errstate(over="raise", invalid="raise"):
+                trajectory = _circular_station(beta, r0_au, th0, max_days, steps_per_day, samples)
+        except ArithmeticError as exc:
+            raise ValueError("station parameters exceed numeric range") from exc
+        if not math.isfinite(trajectory.srp_impulse_km_s):
+            raise ValueError("station impulse exceeds numeric range")
+        return trajectory
+    v_circ = math.sqrt(mu_au / r0_au)
     state = np.array([r0_au * math.cos(th0), r0_au * math.sin(th0),
                       -v_circ * math.sin(th0), v_circ * math.cos(th0)])
     dt = 1.0 / steps_per_day
@@ -153,7 +194,7 @@ def integrate_sail(
         delta = dt_days / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
         return state + delta[:4], float(delta[4]) * km_per_au_day
 
-    reached = target_au == r0_au and not station_keep
+    reached = target_au == r0_au
     for i in range(n_steps):
         if reached:
             break
@@ -162,7 +203,7 @@ def integrate_sail(
         if h <= 0:
             break
         new, dv = step(h)
-        if target_au is not None and not station_keep:
+        if target_au is not None:
             direction = 1 if outward else -1
             if direction * (np.linalg.norm(new[:2]) - target_au) >= 0:
                 lo, hi = 0.0, h
@@ -195,9 +236,8 @@ def integrate_sail(
         a = math.radians(cone_deg)
         normals[j] = math.cos(a) * r_hat + math.sin(a) * t_hat
     # full-resolution semi-major axis
-    effective = beta if station_keep else 0.0
-    a0, _ = elements(st[0, :2], st[0, 2:], effective)
-    a1, e1 = elements(st[-1, :2], st[-1, 2:], effective)
+    a0, _ = elements(st[0, :2], st[0, 2:])
+    a1, e1 = elements(st[-1, :2], st[-1, 2:])
     radii = np.linalg.norm(st[:, :2], axis=1)
     angles = np.unwrap(np.arctan2(st[:, 1], st[:, 0]))
     traj = SailTrajectory(ts_a[idx], pos, vel, radius, speed, np.full(len(idx), cone_deg), normals, impulse, beta)
@@ -206,7 +246,7 @@ def integrate_sail(
                     "min_radius_au": float(radii.min()), "max_radius_au": float(radii.max()),
                     "peak_speed_km_s": float(np.linalg.norm(st[:, 2:], axis=1).max()) * km_per_au_day,
                     "revolutions": float(abs(angles[-1] - angles[0]) / (2 * math.pi)),
-                    "reached_target": bool(target_au is None or station_keep or reached)}
+                    "reached_target": bool(target_au is None or reached)}
     return traj
 
 

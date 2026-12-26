@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .physics import PLANETS
+from .physics import EARTH_RATE, PLANETS
 from .presets import PRESET_LIST, MissionResult, Preset, simulate
 
 BG = (5, 6, 11)
@@ -235,12 +235,11 @@ def _render_sail(p: Preset, res: MissionResult, width: int, height: int, progres
     for name, (a, col) in PLANETS.items():
         if a > view:
             continue
-        period = 365.25 * a ** 1.5
+        advance = EARTH_RATE * t_now / a ** 1.5
         if name == "Earth":
-            ang = earth_ang0 + (2 * math.pi * t_now / period if station else 0.0)
+            ang = earth_ang0 + advance
         else:
-            ang = {"Mercury": 2.3, "Venus": -1.1, "Mars": 1.25, "Jupiter": -2.4}[name] + \
-                2 * math.pi * t_now / period
+            ang = {"Mercury": 2.3, "Venus": -1.1, "Mars": 1.25, "Jupiter": -2.4}[name] + advance
         px, py = P(a * math.cos(ang), a * math.sin(ang))
         pr = (5.0 if name != "Jupiter" else 7.5) * s
         d.ellipse([px - pr, py - pr, px + pr, py + pr], fill=col, outline=(255, 255, 255))
@@ -248,7 +247,7 @@ def _render_sail(p: Preset, res: MissionResult, width: int, height: int, progres
 
     if station:
         # Sun-Earth L1 point (~0.99 AU) on the Earth line
-        ang = earth_ang0 + 2 * math.pi * t_now / 365.25
+        ang = earth_ang0 + EARTH_RATE * t_now
         ex, ey = P(math.cos(ang), math.sin(ang))
         d.line([(cx, cy), (ex, ey)], fill=(60, 70, 100), width=1)
         l1 = 0.9900
