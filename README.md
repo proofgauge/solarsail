@@ -73,6 +73,20 @@ pytest
 ruff check .
 ```
 
+## Reproduce a sunlight-driven transfer
+
+```bash
+python -m solarsail simulate --preset earth-to-mars-spiral --trajectory -o build/mars.json
+python -m solarsail simulate --preset earth-to-mars-spiral --duration 20.01
+python -m pytest -q tests/test_solar_orbit.py
+```
+
+With preset parameters, the first outward crossing of 1.524 AU occurs near day 789.177344. The solver refines the crossing inside the RK4 step and integrates the magnitude of solar acceleration over the same interval. A requested duration replaces the stopping radius, including a fractional last step. The second run ends at day 20.01. The trajectory preview retains the initial and final points and includes at most 200 samples. Extrema and revolution count come from the integration grid.
+
+As an independent check, a Sun-facing circular station orbit of radius r in AU has effective gravity μ(1−β). Set β = 1−r³ to match Earth's orbital angular speed in this two-body model. The station's reported eccentricity and semi-major axis use that effective gravity. Pitched transfers report osculating elements under solar gravity alone. An unbound final orbit has JSON `semi_major_axis_end_au: null`.
+
+The model detects crossings bracketed by successive steps. It omits planetary gravity and orbital insertion. Crossing the orbital radius does not establish rendezvous.
+
 ## License
 
 MIT © 2026 proofgauge
